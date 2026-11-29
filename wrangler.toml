@@ -11,7 +11,7 @@ name = "cf-agent-web"
 main = "src/index.js"
 compatibility_date = "2026-07-01"
 
-# D1 只存索引/元数据/会话列表（免费版每天 10 万行读写，2026-09 起严格限额），
+# D1 只存索引/元数据/会话列表（免费版每日 500 万行读、10 万行写），
 # 文件正文一律进 R2，会话消息进 DO 自带 SQLite，不给 D1 添负担。
 [[d1_databases]]
 binding = "DB"
@@ -35,6 +35,10 @@ new_sqlite_classes = ["AgentSession"]
 
 [observability]
 enabled = true
+
+# 与 Agent 每轮共享预算配合，预留平台余量；联网工具同样消耗外部子请求。
+[limits]
+subrequests = 40
 
 [vars]
 # 管理员密码建议改用 secret：wrangler secret put admin_password

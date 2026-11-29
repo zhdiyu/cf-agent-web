@@ -3,10 +3,14 @@
 
 import { normalizeWorkspacePath, countOccurrences, looksBinary, ftsMatchExpression, diffSummary, isTextPath } from '../src/lib/textutil.js';
 import { consumeOpenAIStream } from '../src/lib/sse.js';
-import { trimHistory } from '../src/lib/agentloop.js';
+import { trimHistory, contextCharBudget } from '../src/lib/agentloop.js';
 import { toolResultText } from '../src/lib/workspace.js';
 import { normalizeBaseUrl, chatStream } from '../src/lib/llm.js';
 import { buildSystemPrompt, fileOverviewText } from '../src/lib/prompts.js';
+import { readJsonBody, readTextBody } from '../src/lib/http.js';
+import { buildFetchChat } from '../src/lib/fetchchat.js';
+import { readFileSync } from 'node:fs';
+import { createSession } from '../src/lib/auth.js';
 
 let pass = 0;
 let fail = 0;
@@ -199,6 +203,86 @@ console.log('\n[7] 系统提示');
   ok('含附加要求', sys.includes('诗意'));
   ok('空工作区提示', buildSystemPrompt({}).includes('工作区是空的'));
 }
+
+console.log('\n[8] 实际请求字节限额');
+{
+  function bodyRequest(text, length) {
+    const bytes = enc.encode(text); let offset = 0;
+    const state = { cancelled: false };
+    const body = new ReadableStream({ pull(c) { if (offset === bytes.length) c.close(); else { c.enqueue(bytes.slice(offset, ++offset)); } }, cancel() { state.cancelled = true; } });
+    return { request: new Request('https://example.test', { method: 'POST', duplex: 'half', body, headers: length === undefined ? {} : { 'content-length': String(length) } }), state };
+  }
+  const text = '{"x":"中文"}';
+  const exact = enc.encode(text).byteLength;
+  ok('分块 UTF-8 恰好限额可解析', (await readJsonBody(bodyRequest(text).request, exact)).x === '中文');
+  for (const length of [undefined, 1, exact]) {
+    const item = bodyRequest(text, length); let error;
+    try { await readJsonBody(item.request, exact - 1); } catch (err) { error = err; }
+    ok('缺失/伪造/声明过大长度均返回413', error && error.status === 413 && item.state.cancelled);
+  }
+  const upload = bodyRequest('中'.repeat(3)); let error;
+  try { await readTextBody(upload.request, 8); } catch (err) { error = err; }
+  ok('上传按字节不是字符计数且中止流', error && error.status === 413 && upload.state.cancelled);
+  let malformed;
+  try { await readJsonBody(bodyRequest('{bad}').request); } catch (err) { malformed = err; }
+  ok('JSON 格式错误是400不是413/500', malformed && malformed.status === 400);
+}
+
+console.log('\n[9] 中断正文持久可见，不完整 tool calls 丢弃');
+{
+  const lines = [
+    'data: {"choices":[{"delta":{"reasoning_content":"思考"}}]}',
+    'data: {"choices":[{"delta":{"content":"已生成文本"}}]}',
+    'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"x","function":{"name":"workspace_delete","arguments":"{\\"paths\\":[\\"x\\"]}"}}]}}]}',
+  ];
+  let i = 0;
+  const broken = new ReadableStream({ pull(c) { if (i < lines.length) c.enqueue(enc.encode(lines[i++] + '\n')); else c.error(new Error('connection reset')); } });
+  const r = await consumeOpenAIStream(broken);
+  ok('reader 抛错保留正文和 reasoning，toolCalls清空', r.content === '已生成文本' && r.reasoning === '思考' && r.interrupted && r.toolCalls.length === 0);
+  const eof = await consumeOpenAIStream(sseStream(lines));
+  ok('静默 EOF 即使 JSON 完整也不能执行调用', eof.interrupted && eof.toolCalls.length === 0 && eof.content === '已生成文本');
+  const error = await consumeOpenAIStream(sseStream([...lines, 'data: {"error":{"message":"boom"}}', 'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}']));
+  ok('流内错误加完整finish仍不执行工具', error.interrupted && error.toolCalls.length === 0);
+  const realFetch = globalThis.fetch; const reasons = [];
+  globalThis.fetch = async () => new Response(sseStream([...lines.slice(0, 2), 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}']));
+  try {
+    const result = await buildFetchChat({}, { gatewayBaseUrl: 'https://gateway.test', gatewayKey: 'key' })({ messages: [], onReasoning: (t) => reasons.push(t) });
+    ok('独立 fetchchat 转传 reasoning 回调', result.reasoning === '思考' && reasons.join('') === '思考');
+  } finally { globalThis.fetch = realFetch; }
+  ok('提示声明不可信数据且不是安全隔离', buildSystemPrompt({}).includes('不可信数据') && buildSystemPrompt({}).includes('不是安全隔离'));
+  ok('R2 内部修复路径不可由用户访问', (() => { try { normalizeWorkspacePath('__agent_internal__/x'); return false; } catch { return true; } })());
+}
+
+console.log('\n[10] 路由 413 和小登录限额');
+{
+  const indexUrl = new URL('../src/index.js', import.meta.url);
+  const source = readFileSync(indexUrl, 'utf8').replace("import { AgentSession } from './do/session.js';", 'class AgentSession {}')
+    .replace(/from '(\.[^']+)'/g, (_, path) => 'from ' + JSON.stringify(new URL(path, indexUrl).href));
+  const { handleAgent } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+  const env = { admin_password: 'test', SILENCE_ERRORS: '1' };
+  const oversizedLogin = await handleAgent(new Request('https://agent.test/api/login', { method: 'POST', body: JSON.stringify({ password: 'x'.repeat(4096) }) }), env);
+  ok('登录超4096字节映射413且不按密码错误吞掉', oversizedLogin.status === 413);
+  const cookie = 'agent_session=' + await createSession(env);
+  let writes = 0;
+  env.WORKSPACE = { put: async () => { writes++; } };
+  const oversizedUpload = await handleAgent(new Request('https://agent.test/api/upload?path=x.txt', { method: 'POST', body: '中'.repeat(666667), headers: { cookie } }), env);
+  ok('upload实际UTF8超200万字节返回413且不写R2', oversizedUpload.status === 413 && writes === 0);
+  const oversizedSession = await handleAgent(new Request('https://agent.test/api/sessions', { method: 'POST', body: 'x'.repeat(12 * 1024 * 1024 + 1), headers: { cookie } }), env);
+  ok('创建会话兜底catch不会吞掉413', oversizedSession.status === 413);
+  const logs = [], originalError = console.error;
+  console.error = (...args) => logs.push(args);
+  try {
+    env.SILENCE_ERRORS = '0';
+    env.DB = { prepare() { throw new Error('secret-password Bearer sk-secret cookie=private https://upstream.test/?token=private'); } };
+    const response = await handleAgent(new Request('https://agent.test/api/sessions', { headers: { cookie } }), env);
+    const body = await response.json();
+    const serialized = JSON.stringify({ body, logs });
+    ok('500响应和日志不含异常秘密且有UUID关联', response.status === 500 && body.error.code === 'internal_error' && body.error.request_id === response.headers.get('X-Request-ID') && logs[0][1].request_id === body.error.request_id && !/secret|Bearer|cookie=|upstream/.test(serialized));
+  } finally { console.error = originalError; }
+}
+
+ok('模型上下文换算保留余量且受字符安全上限约束', contextCharBudget(1000, 96000) === 800 && contextCharBudget(128000, 96000) === 96000);
+ok('独立 Agent 无模型元数据时保留原有上下文字符预算', contextCharBudget(0, 96000) === 96000 && contextCharBudget(undefined, 8000) === 8000);
 
 console.log('\n✅ 单测通过 ' + pass + ' 项，失败 ' + fail + ' 项');
 process.exit(fail ? 1 : 0);

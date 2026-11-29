@@ -64,8 +64,9 @@ svg.i.sm{width:18px;height:18px;stroke-width:2}
   transition:background-color var(--dur-m) var(--ease-std),box-shadow var(--dur-m) var(--ease-std);
 }
 .topbar .brand{display:flex;align-items:center;gap:8px;font-size:20px;line-height:28px;min-width:0}
-.topbar .brand b{font-weight:500;white-space:nowrap}
+.topbar .brand b{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .topbar .brand .mark{color:var(--md-sys-color-primary);display:flex}
+#wsState{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .topbar .spacer{flex:1;min-width:8px}
 /* 汉堡按钮仅在 >840px 隐藏（桌面左栏常驻）；≤840px 抽屉模式下重新显示。
    必须带上 button.icon 提高特异性：后面 button.icon{display:grid} 的 (0,1,1) 会压过单个类名的 (0,1,0)。 */
@@ -100,8 +101,8 @@ button.icon.menubtn{display:none}
 .navitem:hover .pill::after{opacity:var(--md-state-hover)}
 .navitem:focus-visible .pill::after{opacity:var(--md-state-press)}
 .navitem:active .pill::after{opacity:var(--md-state-press)}
-.navitem[aria-selected=true] .pill{background:var(--md-sys-color-secondary-container);color:var(--md-sys-color-on-secondary-container)}
-.navitem[aria-selected=true]{color:var(--md-sys-color-on-surface)}
+.navitem[aria-current=page] .pill{background:var(--md-sys-color-secondary-container);color:var(--md-sys-color-on-secondary-container)}
+.navitem[aria-current=page]{color:var(--md-sys-color-on-surface)}
 .navitem .rl{font-size:12px;font-weight:500;line-height:16px;white-space:nowrap}
 .railfoot{
   margin-top:auto;padding-top:10px;width:72px;display:flex;flex-direction:column;align-items:center;
@@ -376,7 +377,7 @@ pre.code{
     transform:translateX(-104%);visibility:hidden;
     transition:transform var(--dur-l) var(--ease-emph),visibility var(--dur-l) var(--ease-emph);
   }
-  body.nav-open .rail{transform:none;visibility:visible}
+  body.nav-open .rail{transform:none;visibility:visible;transition:transform var(--dur-l) var(--ease-emph)}
   .drawerhead{
     display:flex;align-items:center;gap:8px;padding:4px 4px 12px 12px;
     color:var(--md-sys-color-on-surface-variant);
@@ -396,7 +397,7 @@ pre.code{
   .navitem:active::after{opacity:var(--md-state-press)}
   .navitem .pill{width:auto;height:auto;background:none!important;border-radius:0}
   .navitem .pill::after{display:none}
-  .navitem[aria-selected=true]{background:var(--md-sys-color-secondary-container);color:var(--md-sys-color-on-secondary-container)}
+  .navitem[aria-current=page]{background:var(--md-sys-color-secondary-container);color:var(--md-sys-color-on-secondary-container)}
   .navitem .rl{font-size:14px;line-height:20px}
   /* 移动端会话列已并入导航抽屉（顶栏 sessBtn 退役），左下角 railfoot 只在桌面出现 */
   .railfoot{display:none}
@@ -410,6 +411,7 @@ pre.code{
   .topbar{padding:0 4px;gap:2px;height:60px}
   .topbar .brand{font-size:17px;gap:6px}
   .topbar .brand .long{display:none}
+  #wsState{max-width:84px;min-width:0;flex-shrink:1}
   .card{padding:16px}
   .head{flex-direction:column;align-items:stretch;gap:10px;margin:12px 0 4px}
   .head .spacer{display:none}
@@ -497,7 +499,9 @@ pre.code{
 .sesserror{padding:12px;color:var(--md-sys-color-on-surface-variant);font-size:12px;border:1px solid var(--md-sys-color-outline-variant);border-radius:var(--md-shape-m)}
 
 .chatcol{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0;position:relative}
-.msgs{flex:1;overflow-y:auto;padding:20px 24px 12px;scroll-behavior:smooth}
+.msgs{flex:1;overflow-y:auto;padding:20px 24px 12px;overscroll-behavior:contain}
+button.chat-latest{position:absolute;width:max-content;max-width:calc(100% - 24px);z-index:2;left:50%;bottom:calc(var(--composer-height,160px) + 12px);transform:translateX(-50%);white-space:nowrap;box-shadow:var(--md-elev-1)}
+button.chat-latest:active{transform:translateX(-50%) scale(.97)}
 .msgs .inner{max-width:820px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
 .msg{min-width:0}
 .msg.user{
@@ -530,20 +534,52 @@ pre.code{
   background:var(--md-sys-color-surface-container);border-radius:var(--md-shape-full);padding:4px 12px;
 }
 
+.image-message{width:min(100%,460px);border:1px solid var(--md-sys-color-outline-variant);border-radius:var(--md-shape-l);overflow:hidden;background:var(--md-sys-color-surface-container-low)}
+.image-message-body,.image-message-actions{padding:10px 14px}
+.image-message-body .label-m{display:flex;align-items:center;gap:6px;color:var(--md-sys-color-primary)}
+.image-message-body .i{width:16px;height:16px}
+.image-message-prompt{white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0}
+.image-message-status{font-size:13px;color:var(--md-sys-color-on-surface-variant);overflow-wrap:anywhere}
+.image-preview{display:block;width:100%;padding:0;border:0;background:transparent;color:inherit;cursor:zoom-in}
+.image-preview:focus-visible{outline-offset:-3px}
+.image-preview img,.image-full{display:block;width:100%;height:auto;max-height:65vh;object-fit:contain}
+.image-options{margin-top:12px}
+.image-options summary{padding:10px 0;cursor:pointer;color:var(--md-sys-color-primary)}
+.picture-drop{display:flex;align-items:flex-start;gap:12px;padding:12px;border:1px dashed var(--md-sys-color-outline);border-radius:var(--md-shape-m);margin:12px 0 16px;background:var(--md-sys-color-surface-container-low);transition:border-color var(--dur-s),background-color var(--dur-s)}
+.picture-drop.drag-over{border-color:var(--md-sys-color-primary);background:var(--md-sys-color-primary-container)}
+.picture-drop [hidden]{display:none}
+.picture-source-preview{width:68px;height:68px;object-fit:contain;border-radius:var(--md-shape-s);background:var(--md-sys-color-surface-container-high)}
+.picture-source-content{min-width:0;flex:1}
+.picture-source-status{margin-top:4px;overflow-wrap:anywhere}
+.picture-source-error{color:var(--md-sys-color-error)}
+.picture-source-actions{display:flex;flex-wrap:wrap;gap:4px 8px;margin-top:8px}
+.composer button.image-start{height:48px;flex:none;padding-inline:12px}
+@media(max-width:420px){.composer button.image-start{height:44px;padding-inline:8px}.image-start .i{display:none}}
+
 /* ---------- 输入区 ---------- */
 .composer{padding:8px 24px calc(16px + env(safe-area-inset-bottom,0px))}
 .composer .inner{max-width:820px;margin:0 auto;display:flex;gap:8px;align-items:flex-end}
 .composer textarea{
-  flex:1;font:inherit;color:var(--md-sys-color-on-surface);resize:none;
+  flex:1;min-width:0;font:inherit;color:var(--md-sys-color-on-surface);resize:none;
   background:var(--md-sys-color-surface-container-high);
   border:1px solid transparent;border-radius:var(--md-shape-l);
   padding:12px 16px;min-height:48px;max-height:180px;line-height:1.5;
   transition:border-color var(--dur-s) var(--ease-std),background-color var(--dur-m) var(--ease-std);
 }
 .composer textarea:hover{border-color:var(--md-sys-color-outline)}
-.composer textarea:focus{outline:none;border-color:var(--md-sys-color-primary)}
+.composer textarea:focus{border-color:var(--md-sys-color-primary)}
 .composer .send{width:48px;height:48px;min-width:48px;border-radius:var(--md-shape-l)}
-.composer .hintbar{max-width:820px;margin:6px auto 0;font-size:11px;color:var(--md-sys-color-on-surface-variant);display:flex;gap:8px;align-items:center}
+.composer .hintbar{max-width:820px;margin:6px auto 0;font-size:11px;color:var(--md-sys-color-on-surface-variant);display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center}
+.composer .modelbar{max-width:820px;margin:8px auto 0;display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px}
+.composer .modelbar[hidden]{display:none}
+.model-control{display:flex;align-items:center;gap:8px;flex:0 1 300px;max-width:100%;min-width:0}
+.model-control label{flex-shrink:0;font-size:12px;color:var(--md-sys-color-on-surface-variant)}
+.model-control select{width:100%;min-width:0;min-height:44px;padding:8px 12px;font:inherit;font-size:12px;color:var(--md-sys-color-on-surface);background:var(--md-sys-color-surface-container-high);border:1px solid var(--md-sys-color-outline-variant);border-radius:var(--md-shape-s);cursor:pointer;transition:border-color var(--dur-s) var(--ease-std)}
+.model-control select:hover:not(:disabled){border-color:var(--md-sys-color-outline)}
+.model-control select:focus-visible{outline:2px solid var(--md-sys-color-primary);outline-offset:2px}
+.model-control select:disabled{opacity:.6;cursor:default}
+.model-status{font-size:11px;color:var(--md-sys-color-on-surface-variant);overflow-wrap:anywhere}
+.model-status.error{color:var(--md-sys-color-error)}
 .taskchips{display:flex;gap:6px;flex-wrap:wrap;max-width:820px;margin:0 auto 6px}
 
 /* ---------- 文件视图 ---------- */
@@ -565,14 +601,14 @@ pre.code{
   /* 列表过长时内部自滚，别把下方导航项挤出屏幕 */
   .sesslist{max-height:34vh}
   .msgs{padding:16px 14px 8px}
-  .composer{padding:8px 14px 12px}
+  .composer{padding:8px 14px calc(12px + env(safe-area-inset-bottom,0px))}
   .msg.user{max-width:88%}
 }
 
 /* ---------- <=600px ---------- */
 @media(max-width:600px){
   .msgs{padding:12px 10px 6px}
-  .composer{padding:6px 10px 10px}
+  .composer{padding:6px 10px calc(10px + env(safe-area-inset-bottom,0px))}
   .composer .send{width:44px;height:44px;min-width:44px}
   .toolcard{max-width:100%}
   .filebar .field{min-width:0;flex-basis:100%}
@@ -620,10 +656,20 @@ a.btn.small{min-height:32px;height:32px;padding:0 14px;font-size:13px;text-decor
 /* 页面级滚动会在聊天内容下方拖出大片空白：聊天态锁死 body 滚动，
    让 .msgs 自己滚；切到文件/设置页自动恢复普通文档流。 */
 body.view-chat{overflow:hidden}
-main.chatmode{padding:0;height:calc(100vh - 64px);overflow:hidden}
+body.view-chat .shell{min-height:0}
+:root{--chat-viewport:100vh}
+@supports(height:100dvh){:root{--chat-viewport:100dvh}}
+main.chatmode{padding:0;height:calc(var(--chat-viewport) - 64px);overflow:hidden}
 main.chatmode #pane{height:100%}
 .chatwrap{height:100%;min-height:0}
 @media(max-width:600px){
-  main.chatmode{height:calc(100vh - 60px)}
+  main.chatmode{height:calc(var(--chat-viewport) - 60px)}
+}
+/* 紧凑屏幕和触控设备保留可操作的点击区域。 */
+@media(max-width:600px),(pointer:coarse){
+  button.icon{width:44px;height:44px;min-width:44px;flex-shrink:0}
+  button.btn,button.btn.small,a.btn,a.btn.small{min-height:44px}
+  button.btn.small,a.btn.small{height:auto}
+  button.btn.logout,button.btn.icononly{width:44px;min-width:44px}
 }
 `;

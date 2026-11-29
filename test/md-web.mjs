@@ -48,6 +48,7 @@ ok('enabled 探测', webSearchEnabled({ webSearchUrl: 'x' }) && !webSearchEnable
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
     if (String(url).includes('/search')) {
+      ok('搜索凭证请求禁止跨目的地重定向', init.redirect === 'error');
       return new Response(
         JSON.stringify({ answer: '直接回答', results: [{ title: 'T', url: 'https://a.test', content: '内容摘要' }] }),
         { status: 200 }
@@ -68,11 +69,13 @@ ok('enabled 探测', webSearchEnabled({ webSearchUrl: 'x' }) && !webSearchEnable
 
 {
   const realFetch = globalThis.fetch;
-  globalThis.fetch = async () =>
-    new Response(
+  globalThis.fetch = async (url, init) => {
+    ok('抓取只访问确认的 URL，不自动跳转', init.redirect === 'error');
+    return new Response(
       '<html><head><style>x{}</style></head><body><h1>标题</h1><p>正文段落</p><script>bad()</script></body></html>',
       { status: 200, headers: { 'content-type': 'text/html' } }
     );
+  };
   try {
     const r = await execWebTool('web_fetch', { url: 'https://p.test/page' }, {});
     ok('web_fetch 剥 HTML 成文本', r.ok && r.content.includes('正文段落') && r.content.includes('标题'), JSON.stringify(r).slice(0, 160));
@@ -82,6 +85,19 @@ ok('enabled 探测', webSearchEnabled({ webSearchUrl: 'x' }) && !webSearchEnable
   } finally {
     globalThis.fetch = realFetch;
   }
+}
+
+{
+  const original = globalThis.fetch;
+  let cancelled = false;
+  globalThis.fetch = async () => new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new Uint8Array(1_000_001)); },
+    cancel() { cancelled = true; },
+  }));
+  try {
+    const result = await execWebTool('web_fetch', { url: 'https://large.test/' }, {});
+    ok('无 Content-Length 的超大网页按实际字节拒绝并取消流', !result.ok && cancelled && result.error.includes('请求体过大'));
+  } finally { globalThis.fetch = original; }
 }
 
 console.log('\n✅ markdown/联网单测通过 ' + pass + ' 项，失败 ' + fail + ' 项');

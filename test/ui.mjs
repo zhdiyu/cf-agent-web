@@ -165,7 +165,7 @@ function makeEl(tag) {
       }
       // pane 换页后旧消息容器不再可查询，返回 Chat 时创建新实例。
       if (this === singletons.get('#pane')) {
-        for (const id of ['#msglist', '#msgs', '#input', '#sendBtn', '#taskchips', '#sessUsage']) {
+        for (const id of ['#msglist', '#msgs', '#input', '#sendBtn', '#taskchips', '#sessUsage', '#chatModelBar', '#chatModel', '#chatModelStatus', '#retryChatModels']) {
           singletons.delete(id);
           if (this._html.includes('id="' + id.slice(1) + '"')) pick(id);
         }
@@ -217,7 +217,8 @@ const NOW = Date.now();
 const STATE = {
   ok: true,
   embedded,
-  models: [{ id: 'auto', kind: 'chat' }],
+  models: [{ id: 'auto', kind: 'chat' }, { id: 'model-a', kind: 'chat' }, { id: 'model-b' }, { id: 'embed-only', kind: 'embedding' }],
+  defaultModel: 'model-a',
   settings: {
     gatewayBaseUrl: 'https://gw.example.com', hasKey: true, keyMask: 'sk-gw-ab****wxyz',
     model: 'auto', systemPrompt: '', maxToolCalls: 12, maxHistoryChars: 96000,
@@ -248,7 +249,19 @@ let holdTasks = null;
 let holdUsage = null;
 let holdMessage = null;
 let holdSettings = null;
+let modelSaveFail = false, modelLoadFail = false, holdModelSave = null;
+const modelConfigs = new Map();
+const modelConfig = (id) => {
+  if (!modelConfigs.has(id)) modelConfigs.set(id, { model: STATE.settings.model, revision: 1 });
+  return modelConfigs.get(id);
+};
+const storeModel = (id, model) => {
+  const config = { model, revision: modelConfig(id).revision + 1 };
+  modelConfigs.set(id, config);
+  return jsonRes({ config });
+};
 let holdFile = null;
+let filePages = false, pagedHistory = false, holdFileList = null;
 let fileSaveFail = false;
 let truncated = false;
 const requests = [];
@@ -279,7 +292,18 @@ globalThis.fetch = async (url, options = {}) => {
     sessionsData = (sessionsData || STATE.sessions).map((s) => s.id === id ? { ...s, title, updated_at: NOW } : s);
     return jsonRes({ ok: true, title });
   }
-  if (u.endsWith('/api/settings')) return holdSettings ? holdSettings.promise : jsonRes({ settings: STATE.settings });
+  if (u.endsWith('/config')) {
+    const id = u.split('/').at(-2);
+    if (options.method === 'GET') return modelLoadFail ? jsonRes({ error: { message: '模拟会话配置读取失败' } }, 503) : jsonRes({ config: modelConfig(id) });
+    if (holdModelSave) return holdModelSave.promise;
+    if (modelSaveFail) return jsonRes({ error: { message: '模拟模型保存失败' } }, 503);
+    return storeModel(id, JSON.parse(options.body).model);
+  }
+  if (u.endsWith('/api/settings')) {
+    if (holdSettings) return holdSettings.promise;
+    STATE.settings = { ...STATE.settings, ...JSON.parse(options.body || '{}').settings };
+    return jsonRes({ settings: STATE.settings });
+  }
   if (u.includes('/api/state')) return holdState ? holdState.promise : stateFail ? jsonRes({ error: { message: '设置失败测试' } }, 503) : jsonRes(STATE);
   if (/\/api\/sessions\/new\d+\/message$/.test(u)) {
     sessionsData = sessionsData.map((s) => s.id === u.split('/').at(-2) ? { ...s, title: '首条消息标题' } : s);
@@ -289,6 +313,7 @@ globalThis.fetch = async (url, options = {}) => {
   if (u.endsWith('/api/sessions/s1/usage')) return holdUsage ? holdUsage.promise : jsonRes({ usage: { prompt: 10, completion: 5 } });
   if (u.match(/\/api\/sessions\/s1\/messages/)) {
     if (holdHistory) return holdHistory.promise;
+    if (pagedHistory) return jsonRes(u.includes('?before=') ? { messages: [{ seq: 1, role: 'user', content: '更早的一页' }], has_more: false } : { messages: [{ seq: 101, role: 'user', content: '最近的一页' }], has_more: true, next_before: 101 });
     return jsonRes({
       messages: [
         { seq: 1, role: 'user', content: '帮我建个文件', created_at: NOW },
@@ -302,6 +327,8 @@ globalThis.fetch = async (url, options = {}) => {
     });
   }
   if (u.match(/\/api\/sessions\/s1\/tasks/)) return holdTasks ? holdTasks.promise : jsonRes({ tasks: [{ id: 't1', instruction: '提醒浇水', due_at: NOW + 60000, created_at: NOW }] });
+  if (u.includes('/api/files') && holdFileList) return holdFileList.promise;
+  if (u.includes('/api/files') && filePages) return jsonRes(u.includes('cursor=next') ? { files: [{ path: 'file-100.md', size: 1 }], truncated: false } : { files: Array.from({ length: 100 }, (_, i) => ({ path: 'file-' + i + '.md', size: 1 })), truncated: true, next_cursor: 'next' });
   if (u.includes('/api/files')) return jsonRes({ ok: true, files: [{ path: 'notes/a.md', size: 1234, mtime: Math.floor(NOW / 1000) }] });
   if (u.includes('/api/file')) {
     if (options.method === 'PUT' && fileSaveFail) return jsonRes({ error: '保存失败测试' }, 500);
@@ -349,6 +376,7 @@ holdSession.resolve(jsonRes({ authed: true, hasPassword: true }));
 holdSession = null;
 await settle();
 ok('state/列表未返回时外壳与 composer 已渲染', pick('#root').innerHTML.includes('class="topbar"') && pick('#pane').innerHTML.includes('id="input"'));
+ok('内嵌模型选择器在会话尚未选中时禁用', !embedded || (!pick('#chatModelBar').hidden && pick('#chatModel').disabled && pick('#chatModelStatus').textContent.includes('请先新建或选择会话')));
 ok('列表未返回时显示加载中而非空会话', pick('#sesslist').innerHTML.includes('加载中') && !pick('#sesslist').innerHTML.includes('还没有会话'));
 navBtns[2].onclick();
 ok('state 未返回时设置显示加载状态而非可保存空表单', pick('#pane').innerHTML.includes('加载中') && !pick('#pane').innerHTML.includes('id="saveSet"'));
@@ -395,8 +423,8 @@ ok('会话列位于 shell 下、main/#pane 之外', shellHtml.includes('</nav><a
 ok('会话页有输入框、不会在 pane 内嵌套抽屉', (seen.chat || '').includes('id="input"') && !(seen.chat || '').includes('sesscol'));
 ok('会话页有工具提示', (seen.chat || '').includes('读写/编辑/删除/检索'));
 ok('文件页有上传与检索', (seen.files || '').includes('id="uploadBtn"') && (seen.files || '').includes('id="fileSearch"'));
-ok('设置页有部署对应的模型设置', embedded
-  ? (seen.settings || '').includes('id="f_model"') && !(seen.settings || '').includes('gatewayKey')
+ok('内嵌设置页不再显示模型来源卡片，独立版仍保留网关配置', embedded
+  ? !(seen.settings || '').includes('模型来源') && !(seen.settings || '').includes('openChatModels') && !(seen.settings || '').includes('id="f_model"') && !(seen.settings || '').includes('gatewayKey')
   : (seen.settings || '').includes('gatewayBaseUrl') && (seen.settings || '').includes('gatewayKey'));
 ok('设置页有定时任务开关', (seen.settings || '').includes('scheduleEnabled'));
 ok('设置页有附加系统提示', (seen.settings || '').includes('systemPrompt'));
@@ -433,6 +461,56 @@ holdSettings.resolve(jsonRes({ settings: STATE.settings }));
 holdSettings = null;
 await settle();
 ok('延迟保存响应不覆盖已返回的 Chat DOM', pick('#pane').innerHTML.includes('id="input"') && messageText().includes('写好了。'));
+
+console.log('\n[模型切换] 模型持久化到当前会话');
+if (embedded) {
+  const select = pick('#chatModel');
+  ok('state 返回后只更新工具栏且模型选择可用', !select.disabled && !pick('#chatModelBar').hidden);
+  ok('auto 保持跟随网关而不是固化网关当前默认别名', select.value === 'auto');
+  ok('只列聊天模型，auto 去重', select.innerHTML.includes('model-a') && select.innerHTML.includes('model-b') && !select.innerHTML.includes('embed-only') && (select.innerHTML.match(/value="auto"/g) || []).length === 1);
+  const modelDraft = pick('#input');
+  modelDraft.value = '模型切换时保留草稿';
+  const modelMessages = writes.filter((w) => w.url.endsWith('/message')).length;
+  holdModelSave = deferred();
+  select.value = 'model-b';
+  const saving = select.onchange();
+  ok('保存期间锁定选择与发送', select.disabled && pick('#sendBtn').disabled && select.value === 'model-b');
+  await pick('#input').onkeydown({ key: 'Enter', preventDefault() {} });
+  ok('保存期间 Enter 不通过 REST 发送', writes.filter((w) => w.url.endsWith('/message')).length === modelMessages);
+  const patch = writes.filter((w) => w.url.endsWith('/s1/config')).at(-1);
+  ok('只 PATCH 当前会话模型，不写 Agent 全局设置', patch.method === 'PATCH' && patch.body === '{"model":"model-b"}' && STATE.settings.model === 'auto');
+  holdModelSave.resolve(storeModel('s1', 'model-b')); holdModelSave = null;
+  await saving;
+  ok('成功后选中持久化值并解锁，保留草稿与消息', select.value === 'model-b' && !select.disabled && !pick('#sendBtn').disabled && modelDraft.value === '模型切换时保留草稿' && messageText().includes('写好了。'));
+  modelSaveFail = true;
+  select.value = 'model-a';
+  await select.onchange();
+  ok('保存失败回退旧模型且显示可读错误', select.value === 'model-b' && !select.disabled && !pick('#sendBtn').disabled && pick('#chatModelStatus').textContent.includes('模拟模型保存失败'));
+  modelSaveFail = false;
+  select.value = 'model-a';
+  await select.onchange();
+  ok('保存失败后可重试并清除错误', select.value === 'model-a' && !pick('#chatModelStatus').textContent.includes('失败'));
+  navBtns[2].onclick(); navBtns[0].onclick(); await settle();
+  ok('换页后选中值不丢失', pick('#chatModel').value === 'model-a');
+  holdModelSave = deferred();
+  pick('#chatModel').value = 'model-b';
+  const lateModelSave = pick('#chatModel').onchange();
+  const selectRow = async (id) => {
+    pick('#sesslist').querySelectorAll('.sessitem').find((el) => el.dataset.id === id).onclick({ target: {} });
+    await settle();
+  };
+  await selectRow('s2');
+  ok('会话 A 保存中仍可在会话 B 选模型和发送', pick('#chatModel').value === 'auto' && !pick('#chatModel').disabled && !pick('#sendBtn').disabled);
+  holdModelSave.resolve(storeModel('s1', 'model-b')); holdModelSave = null;
+  await lateModelSave;
+  ok('A 的迟到响应不覆盖 B', pick('#chatModel').value === 'auto' && pick('#chatModelStatus').textContent === '当前会话 · 下一轮生效');
+  pick('#chatModel').value = 'model-a'; await pick('#chatModel').onchange();
+  await selectRow('s1');
+  ok('A 和 B 持久化不同模型，Agent 默认值不变', pick('#chatModel').value === 'model-b' && modelConfig('s2').model === 'model-a' && STATE.settings.model === 'auto');
+  pick('#input').value = '';
+} else {
+  ok('独立部署隐藏内嵌模型工具栏并保留手填配置', pick('#chatModelBar').hidden && (seen.settings || '').includes('id="f_model"'));
+}
 
 sessionsFail = true;
 navBtns[2].onclick();
@@ -476,6 +554,7 @@ drawerMedia.onchange();
 ok('移动端会话列并入导航抽屉', pick('#sesscol').parentNode === pick('.rail'));
 pick('#menuBtn').onclick();
 ok('汉堡统一展开导航与会话列', document.body.classList.contains('nav-open') && !pick('.rail').inert && !pick('#sesscol').inert);
+ok('打开移动导航把焦点移入且背景不可交互', document.activeElement === pick('#navClose') && pick('main').inert && pick('.topbar').inert);
 pick('#sesslist').querySelectorAll('.sessitem')[0].onclick({ target: {} });
 await settle();
 ok('选择会话自动关闭抽屉', !document.body.classList.contains('nav-open') && pick('.rail').inert);
@@ -483,8 +562,9 @@ pick('#menuBtn').onclick();
 pick('#collapseSess').onclick();
 ok('会话列头部按钮关闭整个抽屉', !document.body.classList.contains('nav-open'));
 pick('#menuBtn').onclick();
-events.keydown({ key: 'Escape' });
+events.keydown({ key: 'Escape', preventDefault() {} });
 ok('Escape 关闭抽屉', !document.body.classList.contains('nav-open'));
+ok('关闭导航恢复入口焦点与背景交互', document.activeElement === pick('#menuBtn') && !pick('main').inert && !pick('.topbar').inert);
 pick('#menuBtn').onclick();
 pick('#scrim').onclick();
 ok('遮罩关闭抽屉', !document.body.classList.contains('nav-open'));
@@ -848,6 +928,24 @@ await pick('#retryBoot').onclick();
 await settle();
 navBtns[2].onclick();
 ok('state 加载失败显示错误与重试，不可保存空值', pick('#pane').innerHTML.includes('id="retryState"') && pick('#pane').innerHTML.includes('设置失败测试') && !pick('#pane').innerHTML.includes('id="saveSet"'));
+if (embedded) {
+  navBtns[0].onclick(); await settle();
+  ok('Chat 模型加载失败时禁用选择并显示重试', pick('#chatModel').disabled && !pick('#retryChatModels').hidden && pick('#chatModelStatus').textContent.includes('设置失败测试'));
+  stateFail = false;
+  pick('#input').value = '加载失败重试时的草稿';
+  await pick('#retryChatModels').onclick();
+  ok('Chat 模型加载重试不重绘草稿并恢复选择', !pick('#chatModel').disabled && pick('#retryChatModels').hidden && pick('#input').value === '加载失败重试时的草稿');
+  const activeId = pick('#sesslist').querySelectorAll('.sessitem').find((el) => el.attrs['aria-current'] === 'true').dataset.id;
+  storeModel(activeId, 'removed-model<&>');
+  modelLoadFail = true;
+  navBtns[2].onclick(); navBtns[0].onclick(); await settle();
+  ok('会话配置不可读取时不允许用未知模型发送', pick('#chatModel').disabled && pick('#sendBtn').disabled && pick('#chatModelStatus').textContent.includes('模拟会话配置读取失败'));
+  modelLoadFail = false; await pick('#retryChatModels').onclick();
+  ok('重试会话配置成功后可正常发送', !pick('#sendBtn').disabled);
+  ok('已失效模型保留当前值并转义而非悄悄显示 auto', pick('#chatModel').value === 'removed-model<&>' && pick('#chatModel').innerHTML.includes('removed-model&lt;&amp;&gt;') && pick('#chatModel').innerHTML.includes('已停用或不适用于对话'));
+  pick('#chatModel').value = 'auto'; await pick('#chatModel').onchange();
+  navBtns[2].onclick();
+}
 stateFail = false;
 await pick('#retryState').onclick();
 ok('state 重试成功填充可保存设置', pick('#pane').innerHTML.includes('id="saveSet"'));
@@ -857,6 +955,154 @@ await settle();
 pick('#sesslist').querySelectorAll('.sessitem').find((el) => el.dataset.id === savedSelection).onclick({ target: {} });
 await settle();
 navBtns[2].onclick();
+
+console.log('\n[9] 逐项敏感操作确认 UI');
+navBtns[0].onclick();
+await settle();
+globalThis.WebSocket = class { constructor() { this.readyState = 1; sockets.push(this); } send() {} close() { this.readyState = 3; } };
+navBtns[0].onclick(); await settle();
+const approvalWs = sockets.at(-1);
+approvalWs.onmessage({ data: JSON.stringify({ type: 'approvals', approvals: [{ id: 'approval_1', name: 'web_fetch', args: { url: 'https://external.test/?secret=full-value' }, expires_at: NOW + 600000 }] }) });
+const approvalButton = pick('#approvalchips').children[0];
+ok('敏感操作以可点击的待确认卡显示', approvalButton && approvalButton.textContent.includes('web_fetch'));
+const approvePending = approvalButton.onclick();
+const approveDialog = document.body.children.find((el) => el.tagName === 'DIALOG' && el.open);
+ok('确认显示完整外传参数，默认焦点在拒绝按钮', approveDialog.innerHTML.includes('secret=full-value') && document.activeElement === approveDialog.querySelector('#approval-cancel'));
+approveDialog.querySelector('#approval-accept').onclick();
+await approvePending;
+ok('明确点击只发送保存的授权 id，不转传工具参数', writes.some((w) => w.url.endsWith('/approve') && JSON.parse(w.body).id === 'approval_1' && JSON.parse(w.body).confirm === true && !JSON.parse(w.body).args));
+navBtns[2].onclick();
+
+console.log('\n[10] 文件与历史分页、迟到响应');
+filePages = true; navBtns[1].onclick(); await settle();
+ok('首100文件显示加载更多按钮', pick('#filelist').innerHTML.includes('id="moreFiles"') && !pick('#filelist').innerHTML.includes('file-100.md'));
+await pick('#moreFiles').onclick(); await settle();
+ok('点击更多携带游标并保留前页文件', requests.some((u) => u.endsWith('/api/files?cursor=next')) && pick('#filelist').innerHTML.includes('file-0.md') && pick('#filelist').innerHTML.includes('file-100.md') && !pick('#filelist').innerHTML.includes('id="moreFiles"'));
+holdFileList = deferred();
+const staleFiles = pick('#refreshFiles').onclick(); navBtns[2].onclick();
+holdFileList.resolve(jsonRes({ files: [{ path: 'stale-page.md' }] })); holdFileList = null; await staleFiles; await settle();
+ok('离开文件页后旧列表不覆盖新页面', !pick('#pane').innerHTML.includes('stale-page.md'));
+filePages = false; pagedHistory = true;
+navBtns[0].onclick(); await settle();
+// Select s1 explicitly after previous test sessions.
+pick('#sesslist').querySelectorAll('.sessitem').find((el) => el.dataset.id === 's1').onclick({ target: {} }); await settle();
+const olderButton = pick('#msglist').children.find((el) => el.id === 'olderMessages');
+ok('历史较多时显示更早消息入口', Boolean(olderButton));
+await olderButton.onclick(); await settle();
+ok('更早历史携带 before 游标且末页隐藏按钮', requests.some((u) => u.includes('/messages?before=101')) && olderButton.hidden);
+pagedHistory = false; navBtns[2].onclick();
+
+console.log('\n[11] 聊天输入与操作状态');
+globalThis.WebSocket = undefined;
+navBtns[0].onclick(); await settle();
+pick('#sesslist').querySelectorAll('.sessitem').find((el) => el.dataset.id === 's1').onclick({ target: {} }); await settle();
+holdMessage = deferred();
+const beforeCompose = writes.length;
+pick('#input').value = '正在确认中文候选词';
+pick('#input').onkeydown({ key: 'Enter', isComposing: true, preventDefault() {} });
+await settle();
+ok('组字期间 Enter 不发送且保留草稿', writes.length === beforeCompose && pick('#input').value === '正在确认中文候选词');
+holdMessage.resolve(jsonRes({ events: [] })); holdMessage = null; await settle();
+const operationSockets = [];
+globalThis.WebSocket = class {
+  constructor() { this.readyState = 1; this.sent = []; operationSockets.push(this); }
+  send(raw) { this.sent.push(JSON.parse(raw)); }
+  close() { this.readyState = 3; }
+};
+navBtns[0].onclick(); await settle();
+const operationWs = operationSockets.at(-1); operationWs.onopen();
+if (embedded) {
+  const activeId = pick('#sesslist').querySelectorAll('.sessitem').find((el) => el.attrs['aria-current'] === 'true').dataset.id;
+  const wsEvent = (event) => operationWs.onmessage({ data: JSON.stringify(event) });
+  const rev = modelConfig(activeId).revision;
+  wsEvent({ type: 'hello', busy: false, config: { model: 'model-a', revision: rev + 1 } });
+  ok('重连 hello 同步当前会话模型', pick('#chatModel').value === 'model-a');
+  holdModelSave = deferred();
+  pick('#chatModel').value = 'model-b';
+  const wsModelSave = pick('#chatModel').onchange();
+  pick('#input').value = '保存完成前不得经 WS 发送';
+  await pick('#sendBtn').onclick();
+  await pick('#input').onkeydown({ key: 'Enter', preventDefault() {} });
+  ok('模型保存期间 WS 按钮与 Enter 都不发送消息', operationWs.sent.length === 0 && pick('#input').value === '保存完成前不得经 WS 发送');
+  const latest = { model: 'auto', revision: rev + 3 };
+  wsEvent({ type: 'session_config', config: latest });
+  modelConfigs.set(activeId, latest);
+  holdModelSave.resolve(jsonRes({ config: { model: 'model-b', revision: rev + 2 } })); holdModelSave = null;
+  await wsModelSave;
+  ok('多页面广播优先于较旧的保存响应并恢复可发送', pick('#chatModel').value === 'auto' && !pick('#sendBtn').disabled && !pick('#chatModel').disabled);
+}
+
+operationWs.onmessage({ data: JSON.stringify({ type: 'busy', on: true }) });
+pick('#input').value = '';
+await pick('#sendBtn').onclick();
+ok('生成中空草稿也可以点击停止', operationWs.sent.some((msg) => msg.type === 'stop'));
+operationWs.onmessage({ data: JSON.stringify({ type: 'busy', on: false }) });
+operationWs.onmessage({ data: JSON.stringify({ type: 'busy', on: true }) });
+pick('#input').value = '下一条草稿';
+const beforeBusyEnter = operationWs.sent.length;
+pick('#input').onkeydown({ key: 'Enter', preventDefault() {} });
+ok('生成中 Enter 不停止也不发送下一条草稿', operationWs.sent.length === beforeBusyEnter && pick('#input').value === '下一条草稿');
+await pick('#sendBtn').onclick();
+ok('停止不清空正在编辑的草稿', pick('#input').value === '下一条草稿');
+operationWs.onmessage({ data: JSON.stringify({ type: 'busy', on: false }) });
+pick('#input').value = '立即发送';
+await pick('#sendBtn').onclick();
+pick('#input').value = '等待下一轮';
+pick('#input').onkeydown({ key: 'Enter', preventDefault() {} });
+ok('WS 等待服务端确认时不会重复发送', operationWs.sent.filter((msg) => msg.type === 'user_message').length === 1 && pick('#input').value === '等待下一轮');
+ok('生成中按钮名称与停止动作一致', pick('#sendBtn').getAttribute('aria-label') === '停止生成');
+operationWs.onmessage({ data: JSON.stringify({ type: 'turn_done' }) });
+ok('回合完成恢复发送按钮名称', pick('#sendBtn').getAttribute('aria-label') === '发送消息' && !pick('#sendBtn').disabled);
+operationWs.onmessage({ data: JSON.stringify({ type: 'busy', on: true }) });
+operationWs.onclose();
+pick('#input').value = '断线后仍保留的草稿';
+await pick('#sendBtn').onclick(); await settle();
+ok('WS 断线后 REST 停止会重新读取会话而非永久等待事件', operationSockets.length === 2 && !pick('#sendBtn').disabled && pick('#input').value === '断线后仍保留的草稿');
+navBtns[2].onclick(); delete globalThis.WebSocket;
+navBtns[0].onclick(); await settle();
+pick('#sesslist').querySelectorAll('.sessitem').find((el) => el.dataset.id === 's1').onclick({ target: {} }); await settle();
+holdMessage = deferred();
+pick('#input').value = '网络失败可恢复的草稿';
+const sendingBefore = writes.filter((w) => w.url.endsWith('/s1/message')).length;
+const pendingSend = pick('#sendBtn').onclick();
+pick('#input').value = '下一条先写着';
+pick('#input').onkeydown({ key: 'Enter', preventDefault() {} });
+ok('REST 待定时 Enter 不重复提交且显示停止动作', writes.filter((w) => w.url.endsWith('/s1/message')).length === sendingBefore + 1 && pick('#sendBtn').getAttribute('aria-label') === '停止生成');
+await pick('#sendBtn').onclick();
+const beforeRepeatedStop = writes.filter((w) => w.url.endsWith('/s1/stop')).length;
+await pick('#sendBtn').onclick();
+ok('REST 生成时可停止且待确认停止不重复提交', beforeRepeatedStop > 0 && writes.filter((w) => w.url.endsWith('/s1/stop')).length === beforeRepeatedStop && pick('#input').value === '下一条先写着');
+holdMessage.resolve(jsonRes({ error: { message: '发送失败测试' } }, 503)); holdMessage = null;
+await pendingSend;
+ok('发送失败恢复操作状态且不覆盖新草稿', pick('#sendBtn').getAttribute('aria-label') === '发送消息' && !pick('#sendBtn').disabled && pick('#input').value === '下一条先写着');
+holdMessage = deferred();
+pick('#input').value = '需要重试的原草稿';
+const retrySend = pick('#sendBtn').onclick();
+holdMessage.resolve(jsonRes({ error: { message: '发送失败测试' } }, 503)); holdMessage = null;
+await retrySend;
+ok('发送失败且未继续输入时恢复原草稿', pick('#input').value === '需要重试的原草稿');
+navBtns[2].onclick();
+
+console.log('\n[12] 消息滚动跟随');
+const scrollSockets = [];
+globalThis.WebSocket = class {
+  constructor() { this.readyState = 1; scrollSockets.push(this); }
+  send() {}
+  close() { this.readyState = 3; }
+};
+navBtns[0].onclick(); await settle();
+const scrollWs = scrollSockets.at(-1), scrollBox = pick('#msgs');
+scrollBox.scrollHeight = 2000; scrollBox.clientHeight = 400; scrollBox.scrollTop = 600;
+if (scrollBox.onscroll) scrollBox.onscroll();
+scrollWs.onmessage({ data: JSON.stringify({ type: 'delta', text: '不应抢走阅读位置' }) });
+ok('上翻历史后流式增量不拉到底部', scrollBox.scrollTop === 600);
+ok('离开底部后显示回到最新消息入口', !pick('#latestMessages').hidden && Boolean(pick('#latestMessages').onclick));
+if (pick('#latestMessages').onclick) pick('#latestMessages').onclick();
+ok('点击最新消息恢复跟随并隐藏入口', scrollBox.scrollTop === 2000 && pick('#latestMessages').hidden);
+scrollBox.scrollHeight = 2400;
+scrollWs.onmessage({ data: JSON.stringify({ type: 'delta', text: '继续跟随' }) });
+ok('恢复跟随后新输出继续贴底', scrollBox.scrollTop === 2400);
+navBtns[2].onclick(); delete globalThis.WebSocket;
 
 console.log('\n' + (fail ? '❌' : '✅') + ' 通过 ' + pass + ' 项，失败 ' + fail + ' 项\n');
 process.exit(fail ? 1 : 0);

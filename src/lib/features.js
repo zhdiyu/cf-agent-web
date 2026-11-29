@@ -5,6 +5,8 @@
 // 返回 embedded=true 和网关「模型链」页配置的模型列表，前端据此切换成下拉选择。
 // 签名：agentFeatures(env) => { embedded, models: [{id, kind}], defaultModel }
 
+export function supportsSessionModels(_env) { return false; }
+
 export async function agentFeatures(env) {
   return { embedded: false, models: [], defaultModel: '' };
 }

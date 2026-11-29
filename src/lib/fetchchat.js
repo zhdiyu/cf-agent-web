@@ -7,9 +7,10 @@
 // 两边保证同一签名：buildFetchChat(env, settings) => ({messages, tools, onDelta}) => 解析结果
 
 import { chatStream } from './llm.js';
+import { requestGatewayImage } from './image-client.js';
 
 export function buildFetchChat(env, settings) {
-  return ({ messages, tools, onDelta }) =>
+  return ({ messages, tools, onDelta, onReasoning, signal, budget }) =>
     chatStream({
       baseUrl: settings.gatewayBaseUrl,
       apiKey: settings.gatewayKey,
@@ -17,5 +18,12 @@ export function buildFetchChat(env, settings) {
       messages,
       tools,
       onDelta,
+      onReasoning,
+      signal,
+      budget,
     });
+}
+
+export async function fetchAgentImage(env, settings, body, signal, source) {
+  return requestGatewayImage(settings, body, signal, source);
 }
